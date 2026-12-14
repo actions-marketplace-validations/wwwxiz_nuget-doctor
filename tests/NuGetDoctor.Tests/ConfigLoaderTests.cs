@@ -62,4 +62,31 @@ public sealed class ConfigLoaderTests : IDisposable
         var project = Assert.Single(snapshot.Projects);
         Assert.Equal("RealApp", project.Name);
     }
+
+    [Fact]
+    public void SolutionScanner_GracefullySkipsExclusivelyLockedCsproj()
+    {
+        var readableProj = Path.Combine(_tempRoot, "Readable", "Readable.csproj");
+        var lockedProj = Path.Combine(_tempRoot, "Locked", "Locked.csproj");
+        Directory.CreateDirectory(Path.GetDirectoryName(readableProj)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(lockedProj)!);
+
+        const string csproj = """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """;
+
+        File.WriteAllText(readableProj, csproj);
+        File.WriteAllText(lockedProj, csproj);
+
+        using var exclusiveLock = new FileStream(lockedProj, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var snapshot = new SolutionScanner().Scan(_tempRoot);
+        var single = Assert.Single(snapshot.Projects);
+        Assert.Equal("Readable", single.Name);
+    }
 }

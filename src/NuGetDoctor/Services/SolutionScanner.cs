@@ -19,6 +19,12 @@ public sealed class SolutionScanner
         "TestResults"
     };
 
+    private static readonly EnumerationOptions SafeEnumeration = new()
+    {
+        IgnoreInaccessible = true,
+        AttributesToSkip = FileAttributes.ReparsePoint
+    };
+
     private static readonly HashSet<string> TestPackageIndicators = new(StringComparer.OrdinalIgnoreCase)
     {
         "Microsoft.NET.Test.Sdk",
@@ -59,12 +65,32 @@ public sealed class SolutionScanner
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var projects = csprojFiles
-            .Select(file => ParseProject(rootDir, file))
-            .ToList();
+        var projects = new List<ProjectInfo>();
+        foreach (var file in csprojFiles)
+        {
+            try
+            {
+                projects.Add(ParseProject(rootDir, file));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                // Gracefully skip locked or inaccessible .csproj files.
+            }
+        }
 
         var cpmPath = Path.Combine(rootDir, "Directory.Packages.props");
-        var cpmInfo = File.Exists(cpmPath) ? ParseCpm(rootDir, cpmPath) : null;
+        CpmInfo? cpmInfo = null;
+        if (File.Exists(cpmPath))
+        {
+            try
+            {
+                cpmInfo = ParseCpm(rootDir, cpmPath);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                cpmInfo = null;
+            }
+        }
 
         return new SolutionSnapshot(rootDir, projects, cpmInfo);
     }
@@ -79,19 +105,26 @@ public sealed class SolutionScanner
         {
             var current = stack.Pop();
 
-            foreach (var file in Directory.EnumerateFiles(current, searchPattern))
+            try
             {
-                results.Add(file);
-            }
-
-            foreach (var subDir in Directory.EnumerateDirectories(current))
-            {
-                var dirName = Path.GetFileName(subDir);
-                var relPath = Path.GetRelativePath(rootDir, subDir).Replace('\\', '/');
-                if (!ignoredDirs.Contains(dirName) && !ignoredDirs.Contains(relPath))
+                foreach (var file in Directory.EnumerateFiles(current, searchPattern, SafeEnumeration))
                 {
-                    stack.Push(subDir);
+                    results.Add(file);
                 }
+
+                foreach (var subDir in Directory.EnumerateDirectories(current, "*", SafeEnumeration))
+                {
+                    var dirName = Path.GetFileName(subDir);
+                    var relPath = Path.GetRelativePath(rootDir, subDir).Replace('\\', '/');
+                    if (!ignoredDirs.Contains(dirName) && !ignoredDirs.Contains(relPath))
+                    {
+                        stack.Push(subDir);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                // Gracefully skip OS-protected or unreadable directories (e.g., System32/WebThreatDefSvc).
             }
         }
 
